@@ -1,0 +1,158 @@
+Push off OneSignal: phase-wise development plan
+
+
+Status: development plan for review. Nothing in this plan has been built yet.
+
+The review doc is a hard cutover from OneSignal to FCM. Signal Desk keeps audiences, Liquid, Resend, and RevenueCat webhooks. The app must register an FCM token with the desk, and journeys move into a scheduler the desk already runs every minute.
+
+Phases 1 and 2 can run together once the device API contract is frozen. The long pole is app-update adoption, not the desk work.
+
+
+Decisions to lock in Phase 0
+----------------------------
+
+These block later phases. Recommended defaults, based on the desk as it is now:
+
+1. Android: Can OneSignal and firebase_messaging run in one build?
+   Recommendation: Prove it with a spike in tirotim/app. If they conflict, the app build is a full SDK swap and adoption is measured by version share, not registered tokens.
+   Blocks: Phase 2 rollout and Phase 4 metric.
+
+2. How should signed-out users register tokens?
+   Recommendation: push_devices.app_user_id stays nullable. Store the RevenueCat id always, Firebase uid when present, and link the row when the user signs in.
+   Blocks: Phase 1 API.
+
+3. What is the source of truth for tags?
+   Recommendation: Keep app_users.tags. That JSON already feeds SegmentCatalog, personalisation, and AppUser. Add journey tags there. Add a user_tags table only if spike 4 finds a writer that cannot update app_users.
+   Blocks: Phase 3.
+
+4. Job queue for production?
+   Recommendation: Database queue. The jobs table already has a migration and config/queue.php defaults to database. Run a supervised queue:work in production.
+   Blocks: Phase 1, before any real send.
+
+5. Is the Firebase project the same one the app uses, and who holds the APNs key?
+   Recommendation: Confirm with whoever owns the app Firebase project. The sender uses that project's service account.
+   Blocks: Phase 1 sender and Phase 2 iOS images.
+
+6. Should the two Brickset Onboarding journeys become one?
+   Recommendation: Keep two journey definitions in the first port. Merge them after the engine is proven.
+   Blocks: Phase 3 only.
+
+7. Are there other OneSignal consumers outside this repo?
+   Recommendation: List them before decommission. Desk foundation does not wait on this.
+   Blocks: Phase 4.
+
+
+Phase 0 — Spikes (2 to 4 days)
+------------------------------
+
+No production path changes. Write the answers down and stop.
+
+1. Android coexistence spike in tirotim/app.
+2. Export the nine active journeys: trigger, steps, waits, segment filters, and the push and email copy. OneSignalJourneyCatalog only lists journeys; it does not store step definitions.
+3. Trace every writer of bs_email, bs_name, plan, and currency tags. Today the desk reads them back from OneSignal through AppUserOneSignalSync and OneSignalNamedUsers. If BrickSearch or another service writes those tags, that writer has to move before journeys are ported.
+4. Confirm the Firebase project id matches the app's google-services.json / GoogleService-Info.plist, and who can upload the APNs auth key.
+5. Rich-image extension can wait until Phase 2. It does not change the desk schema.
+
+Done when: the seven open questions have an owner and an answer, and the nine journey definitions plus their segment filters are saved outside OneSignal.
+
+
+Phase 1 — Desk foundation (1 to 2 weeks)
+----------------------------------------
+
+Ship a second push path behind a config flag. Leave OneSignal as the default until cutover.
+
+Build in this order:
+
+1. Flag. config/push.php with driver=onesignal|fcm, default onesignal. Rollback is flipping the flag back.
+2. Tables. push_devices and push_deliveries only. Leave journeys and journey_enrollments for Phase 3.
+3. Device API, in routes/api.php next to the RevenueCat webhook:
+   - POST /api/push/devices — register or refresh token, platform, app version, locale, permission, RevenueCat id, optional Firebase uid.
+   - DELETE /api/push/devices — unregister on sign-out.
+   - POST /api/push/events — opened, and received when the app can report it. Body carries the desk message id from the FCM data payload.
+   - Auth: verify the Firebase ID token. Anonymous RevenueCat users use the rule from Phase 0.
+   - Rate-limit all three. Never log the raw token.
+4. Freeze that contract and hand it to the app. Phase 2 starts here, without waiting for the sender.
+5. FCM sender. HTTP v1, service-account JSON outside the repo. Queued job per chunk of up to 500 tokens. Retry 429 and 5xx. Disable tokens on UNREGISTERED, INVALID_ARGUMENT, and SENDER_ID_MISMATCH. Payload: title, body, image, launch URL, desk message id, collapse key, TTL. iOS image sends set mutable-content.
+6. Personalisation. Run MessagePersonalizer per device owner. A broadcast with no Liquid variables sends one shared payload.
+7. Call sites behind the flag. PushController::store and SubscriberPointsDispatcher::sendDepositPush call the FCM sender when the driver is fcm, and OneSignalService otherwise. send_after becomes a delayed job.
+8. Audiences. On the FCM path, resolve the same local audience email already uses (LocalAudience, MessageAudience) to active push_devices. ChannelReadiness treats push as ready when an active device row exists. onesignal: segment keys stay available only on the OneSignal path.
+9. History. Each accepted, failed, or invalid send writes push_deliveries and still records the NotificationCampaign.
+10. Worker. Production QUEUE_CONNECTION=database and a supervised worker before the first send of about 100k devices. The scheduler in routes/console.php already runs every minute; the worker is separate from schedule:run.
+
+Tests: register, refresh, unregister, invalid-token cleanup, chunking, Liquid per user, local audience to devices, flag still sends through OneSignal.
+
+Done when: an internal device can register, a composer send and a points-deposit push can go through FCM on staging, and production still sends through OneSignal.
+
+Leave for later: journey tables, journey UI, deleting OneSignalService, and the adoption page.
+
+
+Phase 2 — App build (3 to 5 days plus store review)
+---------------------------------------------------
+
+Repo: tirotim/app, version 4.4.4. Runs in parallel with the rest of Phase 1 after the API contract is frozen.
+
+1. Add firebase_messaging. Remove onesignal_flutter only if Phase 0 says the two SDKs cannot coexist. If they can, keep OneSignal until cutover so old sends still arrive.
+2. Keep the permission prompt where it is now: after the promo paywall in lib/main.dart.
+3. After identity is ready, read the FCM token and call POST /api/push/devices. Repeat on token refresh and user change. Call DELETE on sign-out.
+4. Foreground display, Android 13 POST_NOTIFICATIONS, and a default notification channel.
+5. Tap handling: read url from data and pass it through MainRouteGenerator. Then call POST /api/push/events with opened.
+6. iOS: APNs key on the Firebase project, push entitlements unchanged, and a Firebase notification service extension for images. Remove OneSignalNotificationServiceExtension in the same build that removes the OneSignal SDK.
+7. Stop sending $onesignalUserId to RevenueCat only at cutover, not in the first build if OneSignal is still sending.
+
+Done when: one real iPhone and one real Android device show a token in the desk, receive a push with an image, and open the right screen on tap.
+
+In-app messages (firebase_in_app_messaging) are not required for this phase. They are a Phase 3 content decision.
+
+
+Phase 3 — Journey engine and content (1 to 2 weeks)
+---------------------------------------------------
+
+Starts after Phase 1 can send push and email, and after the Phase 0 export of segment filters and templates.
+
+Engine, scheduled every minute beside revenuecat:process-webhook-events:
+
+- Tables: journeys, journey_enrollments.
+- Steps: send_push, send_email, wait, set_tag, if, end.
+- Conditions: in_segment, push_clicked, push_received.
+- Triggers: a RevenueCat event emitted from SubscriptionHistoryService, or segment entry.
+- Early exit, re-entry cooldown, and one enrollment per user inside that window.
+- The minute command loads due enrollments, runs until the next wait, and is safe to retry. A crash must not send the same step twice.
+- push_received means "FCM accepted the send". push_clicked comes from the Phase 1 events API.
+
+Port in this order. Each journey gets a test for trigger, waits, branches, early exit, re-entry, and a second run that does not double-send.
+
+1. Billing error — email only.
+2. New subscriber — push, wait 5 minutes, email.
+3. Trialist — linear push and email over about 7 days.
+4. Brickset Onboarding, iOS and Android — two definitions. In-app steps become a user-property flag for a Firebase console campaign, or a push or email if that is not precise enough.
+5. Review Requests — the "received" branch means "FCM accepted".
+6. Renew Prompt — segment branch, early exit, 30-day re-entry.
+7. Expired — segment branch, click branches, tags.
+8. Test Survey — drop it. Do not port it.
+
+Copy from OneSignal becomes MessageTemplate rows. Email keeps the current Resend layout. Liquid tags stay as they are.
+
+Then replace JourneyController and the journeys page with enrollments for these definitions. OneSignalJourneyCatalog stays until Phase 4.
+
+Done when: all nine journeys are either passing tests or explicitly dropped, and one journey has run on staging from a RevenueCat webhook through a real device.
+
+
+Phase 4 — Adoption and cutover (weeks, gated on updates)
+--------------------------------------------------------
+
+1. Desk view: registered devices, active in 7 and 30 days, by platform and app version, next to the 98,544 messageable OneSignal devices.
+2. One full week of sends to internal devices, then a small share of real users. Include one points-deposit push and one journey.
+3. Agree the threshold. The review doc suggests about 80 percent of devices active in the last 30 days. If the SDKs cannot coexist, the denominator is installs of the new version, not tokens registered before cutover.
+4. On the chosen date: set driver=fcm, stop OneSignal sends, disable onesignal:mirror-subscriptions, archive OneSignal journeys, turn off the RevenueCat to OneSignal integration.
+5. Keep the OneSignal code and the flag for the first days. Remove config/onesignal.php, OneSignalService, segment provisioners, and the sync commands only after the rollback window is signed off. Then cancel OneSignal.
+
+Done when: the acceptance line in the review doc is met: threshold reached, production points push and one journey succeeded, and the flag has been flipped back in a drill.
+
+
+What each phase must not take on
+---------------------------------
+
+- Phase 1 does not port journeys or delete OneSignal.
+- Phase 2 does not change the desk composer.
+- Phase 3 does not pick the cutover date.
+- Resend, web push, a visual journey builder, and OneSignal-style analytics stay out of every phase.
