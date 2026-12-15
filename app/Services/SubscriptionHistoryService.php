@@ -467,6 +467,10 @@ class SubscriptionHistoryService
         }
 
         $this->recompute($user, $signals, true, 'webhook', null, $emission, ! $stale);
+
+        if (! $stale) {
+            app(JourneyEnroller::class)->enroll($user->fresh() ?? $user, $type);
+        }
     }
 
     /**

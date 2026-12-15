@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Deal;
 use App\Models\DealEvent;
+use App\Models\Journey;
+use App\Models\JourneyEnrollment;
 use App\Models\PointsCreditEvent;
 use App\Services\OneSignalService;
 use App\Support\OneSignalJourneyCatalog;
@@ -27,6 +29,13 @@ class JourneyController extends Controller
             ? DealEvent::query()->where('detected_at', '>=', now()->subDay())->count()
             : 0;
 
+        $deskJourneys = Schema::hasTable('journeys')
+            ? Journey::query()->withCount('enrollments')->orderBy('name')->get()
+            : collect();
+        $deskEnrollments = Schema::hasTable('journey_enrollments')
+            ? JourneyEnrollment::query()->with(['journey', 'appUser'])->latest('id')->limit(20)->get()
+            : collect();
+
         return view('journeys.index', [
             'journeys' => $fetched['journeys'],
             'journeysError' => $fetched['error'],
@@ -34,6 +43,8 @@ class JourneyController extends Controller
             'pointsPending' => $pointsPending,
             'dealsOnSale' => $dealsOnSale,
             'dealEvents24h' => $dealEvents24h,
+            'deskJourneys' => $deskJourneys,
+            'deskEnrollments' => $deskEnrollments,
         ]);
     }
 

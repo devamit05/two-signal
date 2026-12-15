@@ -43,6 +43,11 @@ Schedule::command('revenuecat:process-webhook-events')
     ->withoutOverlapping(5)
     ->appendOutputTo(storage_path('logs/revenuecat-webhooks.log'));
 
+Schedule::command('journeys:run')
+    ->everyMinute()
+    ->withoutOverlapping(5)
+    ->appendOutputTo(storage_path('logs/journeys.log'));
+
 Schedule::command('subscriptions:scan-ending-soon')
     ->hourly()
     ->withoutOverlapping(30)

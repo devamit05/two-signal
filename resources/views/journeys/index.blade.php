@@ -35,6 +35,63 @@
     <p class="lede">OneSignal journeys plus the local points and deals programmes that run from this desk.</p>
 
     <div class="panel">
+        <h2>Desk journeys</h2>
+        <p class="hint" style="margin-top:0">These run in Twosignal. A billing issue from RevenueCat enrolls the person, then the scheduler sends the email.</p>
+        @if ($deskJourneys->isEmpty())
+            <p class="muted" style="margin:0.85rem 0 0">No desk journeys yet.</p>
+        @else
+            <div style="overflow-x:auto;margin-top:0.85rem">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>State</th>
+                        <th>Trigger</th>
+                        <th>Enrollments</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach ($deskJourneys as $journey)
+                        <tr>
+                            <td><strong>{{ $journey->name }}</strong></td>
+                            <td><span class="pill {{ $statePill($journey->state) }}">{{ $journey->state }}</span></td>
+                            <td class="muted">{{ $journey->trigger['event'] ?? '—' }}</td>
+                            <td class="muted">{{ number_format($journey->enrollments_count) }}</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
+
+        @if ($deskEnrollments->isNotEmpty())
+            <h3 style="margin:1.15rem 0 0.4rem">Recent enrollments</h3>
+            <div style="overflow-x:auto">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Person</th>
+                        <th>Journey</th>
+                        <th>State</th>
+                        <th>Entered</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach ($deskEnrollments as $enrollment)
+                        <tr>
+                            <td>{{ $enrollment->appUser?->name ?: ($enrollment->appUser?->user_id ?: '—') }}</td>
+                            <td class="muted">{{ $enrollment->journey->name }}</td>
+                            <td><span class="pill {{ $statePill($enrollment->state === 'completed' ? 'active' : ($enrollment->state === 'exited' ? 'archived' : 'scheduled')) }}">{{ $enrollment->state }}</span></td>
+                            <td class="muted">{{ $enrollment->entered_at?->diffForHumans() ?? '—' }}</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
+    </div>
+
+    <div class="panel">
         <div class="journey-section-head">
             <div>
                 <h2>OneSignal journeys</h2>
